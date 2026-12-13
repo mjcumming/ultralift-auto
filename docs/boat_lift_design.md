@@ -118,7 +118,7 @@ Four **go-to setpoints** the lift can be sent to (ADR-016 Guide is web/HA, no do
 
 | Mode | Button (LED) | Position | Setpoint |
 |---|---|---|---|
-| **Lift** | White | Everyday stored position | load-selected shutoff: **boat ceiling** or **empty ceiling**, each approached to `Lift Target %` |
+| **Lift** | White | Everyday stored position | goal picked by the load (§5.1): about 31 in with the Cobalt, 42 in with anything lighter |
 | **Ready** | Orange | Almost down — on the bunks, sealed, walkable | `cal_ready` (captured angle) |
 | **Guide** | Web / HA (no dock LED) | Boat **floating**, bunks still a slip centerline | `cal_guide` — sealed rest, like Ready |
 | **Lowered** | Green | All the way down (keep venting) | `cal_lowered` (~0 %) |
@@ -129,29 +129,24 @@ Plus red **Stop** (§6.3): cancels motion and commands safe outputs in every ope
 
 The **current resting mode** is derived from the live angle vs each setpoint (within the Zone Tolerance band, §6.2): *Lifted / Ready / Guide / Lowered / Between*. Guide is checked **before** Lowered so a captured Guide that sits inside the Lowered zone reports Guide and **stays sealed** on Stop. Go-to is web/HA/`Lift Command`/panel `GUIDE`; no automatic timer.
 
-### 5.1 Boat-presence classifier + two Lift shutoffs
+### 5.1 Load detection and Lift height
 
-**Why:** A loaded lift cannot reach the empty-tank ceiling (more weight → lower equilibrium). Targeting the exact captured “as high as today” angle fails on a heavier day (stall / blower cap). Lift is one command with two shutoffs:
+Lift is one command whose goal depends on the load ([ADR-021](adr.md#adr-021--lift-height-depends-on-the-load)). The logic is in `lift_goal.h`.
 
-| Load | Ceiling (captured angle) | Lift parks at |
-|---|---|---|
-| Confirmed empty | `cal_max` (empty max) | `Lift Target %` of that span |
-| Any boat or unknown | `cal_lift` (max with Cobalt) | `Lift Target %` of the boat span |
-
-`Lift Target %` (default **97**) is the always-reach fraction — stop short of the captured ceiling so weight variation still arrives. Unknown is fail-safe boat.
-
-**How:** presence is classified on **raise cycles only**, from the early climb rate over the first 15 %-points (three bands):
-
-| Band | Rate (this install) | `Boat Load State` | Lift shutoff |
+| Load | Climb rate | `Boat Load State` | Lift goal |
 |---|---|---|---|
-| Empty | ≥ `Empty Raise Rate Min` (**1.20 %/s**) | Confirmed empty | empty ceiling |
-| Light / other | between the two sliders (Crestliner ~**0.69 %/s**) | Confirmed other boat | boat ceiling |
-| Heavy / Cobalt | ≤ `Heavy Boat Raise Rate Max` (**0.60 %/s**; Cobalt ~**0.40–0.54 %/s**) | Confirmed Cobalt | boat ceiling |
-| Unknown | no clean raise yet | Unknown | boat ceiling |
+| Cobalt | ≤ `Heavy Boat Raise Rate Max` (**0.50 %/s**; Cobalt ~0.37) | Confirmed Cobalt | `Lift Target %` (97) of the `cal_lift` span, about 31 in |
+| Crestliner class | between the two sliders (Crestliner ~0.55) | Crestliner class | `Lift Goal Crestliner Class` (42 in) |
+| Light or empty | ≥ `Empty Raise Rate Min` (**1.20 %/s**; empty ~2.17) | Light or empty | `Lift Goal Light or Empty` (42 in) |
+| Unknown | no verdict yet | Unknown | same as the Cobalt |
 
-`Boat Present` stays fail-safe ON for boat-or-unknown. Both the occupancy latch and the heavy/light class persist across reboots and reset to unknown / presumed-heavy wherever the boat could change (LOWERED_VENT, bypass entry).
+**Limits:** a lighter load's goal is never below the Cobalt's and never above `Lift Target %` of the captured Empty Max. Without an Empty Max capture, every load uses the Cobalt goal.
 
-**Decide en route:** Lift from unknown starts toward the **boat** ceiling. A later empty verdict raises the target to the empty ceiling mid-move. A boat verdict (or a slave-throttle classification abort) keeps the boat ceiling. Manual Ready remains authoritative; only unattended Ready recovery requires a confirmed boat. Leveling interaction unchanged: slave-side throttle mid-window aborts classification.
+**Detection:** the rate is the first 15 %-points of climb, averaged over both sides, so leveling can keep working. Only a raise starting at or below 22% is judged, because the Cobalt runs at 1.4 %/s above about 40% and would read as empty. A sensor lost or regained during the window voids the verdict. Lift starts toward the Cobalt goal when the load is unknown and moves the goal mid-raise.
+
+**Stopped climbing:** after the stall grace and timeout, a Lift that is at Lift height or above and within `Rest Level Trigger` holds where it is, with the stop reason `as high as this load goes`. That height becomes the Lift goal until the next descent or bypass. Below Lift height it is a stall fault.
+
+`Boat Present` stays ON for any boat or unknown. The verdict survives a reboot and resets to unknown wherever the boat could change (LOWERED_VENT, bypass entry). Only unattended Ready recovery requires a confirmed boat.
 
 A `Boat Present` occupancy sensor exposes the latch. Display-only `Bunk Height` reports estimated inches relative to the waterline from arm geometry, anchored to the surveyed true-Lowered datum of −13 in.
 
@@ -274,6 +269,21 @@ Red cadences, highest priority first:
 
 A keeper top-up does not flash a position button. Guide and an inch target have no dock button, so none of the three flash. Red is still solid for those moves, and for a keeper top-up, because the lift is raising or lowering. In manual mode the white and green rings are the jog controls; Ready stays lit and a press does nothing.
 
+### 8.1 Controls lock and button timing
+
+[ADR-022](adr.md#adr-022--controls-lock). The button logic is in `dock_buttons.h`. Left to right the buttons are Stop (red), Lower (green), Ready (orange) and Lift (white).
+
+| Press | Unlocked | Locked |
+|---|---|---|
+| Stop | Stops on press | Stops on press |
+| Lift, Ready or Lower alone | Moves on release. Held 3 s or longer, it does nothing. | Nothing moves; the two outside rings blink for 4 s |
+| Stop and Lift held together 3 s | Locks, if the lift is raised and still. Otherwise red blinks fast for 2 s. | Unlocks at any height |
+| Any other combination | Nothing moves | Nothing moves; the two outside rings blink |
+
+While locked and healthy, Stop and Lift are lit and the middle two are dark. A latched fault, emergency or bypass pattern replaces that.
+
+The lock refuses every `request_goto_*` intent, Bypass, Bench Test, inject level fail, and calibration. The keepers, Stop and emergency descent don't check it.
+
 ---
 
 ## 9. Health & Status Model
@@ -350,10 +360,11 @@ Size the `angle_valid` gate to the *mounted* sensor. With the confirmed mounting
 - Blower ON **only** in RAISING and not faulted. Blower and valves energize together; brief dead-heading is accepted by design.
 - HOLD/FAULT: valves commanded CLOSED, blower OFF. (LOWERED_VENT/BYPASS/EMERG_DESCEND: valves OPEN, blower OFF.)
 - **Absolute blower runtime cap** (`Blower Max Runtime`, all modes incl. manual test): the blower can never run longer than this. *Must exceed real full-raise time before live use (OEM auto-off ~15 min).*
-- RAISING requires angle progress after a grace window, or FAULT (stall). Stall progress is **sign-aware** and **feed-aware** during leveling throttle.
+- RAISING requires angle progress after a grace window, or FAULT (stall). A level Lift that stops climbing at or above Lift height holds there instead (§5.1). Stall progress is **sign-aware** and **feed-aware** during leveling throttle.
 - **Automatic moves require a trusted height source** (§9.4, ADR-017); loss of both IMUs mid-move **auto-stops** to HOLD. One surviving IMU keeps the move, with valves ganged.
 - **Level fail-safe** (§16.2, ADR-015, ADR-019): list past `Tilt Critical` (~3°) → emergency descent if the boat is high, else FAULT + make-safe. A parked vent that does not level closes and sits.
 - **Power-up → safe** (valves closed, HOLD). **Power-loss → safe drift** (vents down to float). **Network loss → no change in safe behaviour.**
+- **Controls lock** (§8.1) blocks commanded moves only. Stop, the keepers and emergency descent never check it.
 - **Bench Test Mode must be OFF for normal service** (suspends FSM output control and ignores button intents).
 
 ---

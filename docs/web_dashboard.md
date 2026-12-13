@@ -10,6 +10,8 @@ October 6, 2026: the everyday page puts position commands, Stop and current lift
 - Boat Load State retains Confirmed/Unknown wording. Temperature uses the unit supplied by the device. Last Stop Reason and Maintain Observe explain recent activity. Auto-Maintain Height and Level remain available on the main page.
 - Fault, emergency, air-loss, Bypass and bench conditions appear prominently. During fault/emergency/Bypass/bench, ordinary destination buttons are disabled; Stop remains available while connected. When the existing firmware reports degraded manual control, the page explains manual Lift/Lower motion and disables Ready/Guide. A single dead IMU (`port angle` or `port IMU offline` in the status line) keeps destination buttons available and explains which sensor is carrying height. All actual permission checks stay in firmware.
 
+- Controls Lock shows its state and one Lock or Unlock button. Lock is available only when the lift is raised and still. While locked, the page disables the destinations, height Go, calibration, tuning, Bypass and the test controls. Stop, the Auto-Maintain switches and Restart stay available. The controller refuses blocked moves, Bypass, tests and calibration on its own; only the tuning numbers depend on the page.
+
 ## Connection and request handling
 
 The JavaScript and CSS are embedded via `web_server.js_include` and `css_include`, with remote asset URLs blank. The page needs neither a CDN nor Home Assistant. ESPHome web-server v3 and its existing entity groups are retained; the stock frontend is replaced by the bundled page.
@@ -46,7 +48,7 @@ Use the repository's ESPHome 2026.6.x virtual environment:
 
 The preview binds only to `127.0.0.1:8767`. It reads entity metadata from `boat-lift.yaml`, substitutes the side names, and serves simulated state. It never reads secrets or connects to a device. Its header explicitly identifies simulated readings.
 
-Open `/` or `/?scene=moving`, `/?scene=fault`, `/?scene=emergency`, `/?scene=unknown`, `/?scene=port`, or `/?scene=valves` (contradictory/traveling valve feedback). `/?scene=slow` delays number responses for three seconds so Stop can be tested during a pending save. The fixture deliberately sends initial full metadata, then state-only updates, and uses opaque entity IDs to catch accidental slug-based routing. `/test/requests` records browser requests; `/test/drop` interrupts the simulated event stream. Reload `/` to reconnect.
+Open `/` or `/?scene=locked`, `/?scene=moving`, `/?scene=fault`, `/?scene=emergency`, `/?scene=unknown`, `/?scene=port`, or `/?scene=valves` (contradictory/traveling valve feedback). `/?scene=slow` delays number responses for three seconds so Stop can be tested during a pending save. The fixture deliberately sends initial full metadata, then state-only updates, and uses opaque entity IDs to catch accidental slug-based routing. `/test/requests` records browser requests; `/test/drop` interrupts the simulated event stream. Reload `/` to reconnect.
 
 Check destination/Stop routing, switch readback, decimal number saves, all 37 numbers/ten captures, relay controls disabled outside bench, visible bench/fault/emergency notices, disconnected controls, collapsed defaults, and mobile layout. These are UI tests, not tests of the lift state machine or real equipment. The preview never sends hardware commands. Firmware upload is separate from running this fixture.
 

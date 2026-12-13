@@ -69,7 +69,7 @@ class BunkInches(unittest.TestCase):
         text = (ROOT / 'boat-lift.yaml').read_text(encoding='utf-8')
         body = text.split('id: request_goto_height', 1)[1].split('id: request_stop', 1)[0]
         self.assertIn('asinf', body)
-        self.assertIn('sinf(id(cal_angle_down)', body)
+        self.assertIn('id(cal_angle_down)', body)
         self.assertIn('${arm_length_in}', body)
         self.assertIn('${bunk_lowered_waterline_in}', body)
 

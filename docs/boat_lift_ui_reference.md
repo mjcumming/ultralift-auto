@@ -33,6 +33,8 @@ October 6 dashboard: the main page shows **position commands + Stop → lift sta
 
 **Auto-Maintain Level** *(default ON)* — keeps the two sides even: throttles the side that's ahead during every move, and corrects a developing list while parked at Lift. OFF = valves ganged, decisions still logged as `LEVEL(shadow)`.
 
+**Controls Lock** — blocks every move command, Bypass, the test controls and calibration, from the dock and remotely. Stop, automatic height and level, and emergency descent keep working. At the dock, hold the two outside buttons (red and white) for 3 seconds to lock or unlock; while locked those two are lit and the middle two are dark. It locks only when the lift is raised and still, and unlocks at any height. It stays as you left it through a power cut.
+
 **Bypass Mode** — opens both valves, blower off, controller idle (web/HA or panel Diagnostics; the dock red button no longer enters Bypass). The lift vents and floats. The three position rings go dark and the red ring flashes; press Stop once (or turn the switch off) to return to normal. Every ring dark means the controller has no power.
 
 **Lift Ready** *(cover, blind)* — Home Assistant raise/lower/stop for the everyday envelope. Raise sends Lift, lower sends Ready, Stop is Stop. Its position is Lift Height; above 95% it shows fully raised and stays there until height falls below 93%, avoiding chatter from small drift. This display hysteresis does not change actual height, motion or maintenance thresholds. It does not go to Lower (use the Lower button or `Lift Command` → Lower), and a partial position command is ignored.
@@ -49,7 +51,9 @@ October 6 dashboard: the main page shows **position commands + Stop → lift sta
 - **Lift Height** — position as % of the calibrated span (Lowered = 0 %, Lift / boat-max cal = 100 %). Can read below 0 (settled past the Lowered cal) or above 100 (empty lift riding toward Empty Max).
 - **Bunk Height** — estimated bunk elevation relative to the waterline, from arm geometry. The surveyed true-Lowered datum is −13 in (below water); positive values are above water. Display only.
 - **Boat Present** — the fail-safe presence latch from raise-speed classification (§5.1). ON means *boat aboard or unknown*.
-- **Boat Load State** *(Diagnostics)* — `Confirmed empty`, `Confirmed other boat`, `Confirmed Cobalt`, or `Unknown`. Ready recovery needs any confirmed boat. Lift uses empty vs any-boat to pick the shutoff (unknown = boat ceiling). Tunable via `Empty Raise Rate Min` and `Heavy Boat Raise Rate Max`. Resets to `Unknown` wherever the boat could have changed.
+- **Boat Load State** *(Diagnostics)* — `Confirmed Cobalt`, `Crestliner class`, `Light or empty`, or `Unknown`, judged from climb speed on a raise that starts at Ready or lower. It picks the Lift height; unknown uses the Cobalt's. Ready recovery needs a confirmed boat. Resets to `Unknown` wherever the boat could have changed.
+- **Lift Goal** — the bunk height, in inches above the water, that Lift will aim for with the current load.
+- **Last Raise Rate** — climb speed (%/s) behind the last Boat Load State verdict. Use it to tune the two rate sliders.
 - **Water Temperature** — DS18B20 in the water. Scanned at boot only — if it shows unknown after a sensor swap, restart.
 - **Maintain Observe** — the keepers' visit summary: `At Lift — 2 top-ups, 1 level fixes — sag −0.30%/h`, or `Not parked at a maintained position`. Counters reset when the lift arrives at a new maintained position.
 - **Lift Activity / Lift Position** — short stable tokens (`Idle/Raising/Lowering/Leveling/Fault/Bypass/Emergency Descent` and `Guide/Lowered/Ready/Lifted/Between/Unknown`) for exact-match HA automations. They duplicate the human lines above on purpose — trigger on these, read the others. `Guide` wins over `Lowered` when both zones overlap.
@@ -88,7 +92,8 @@ All live-editable and stored on the device — an OTA does *not* overwrite value
 - **Angle Plausibility Margin (°) / Angle Freshness (s)** — the trust ladder (§9.4): how far outside the calibrated span, and how stale, the angle may be before auto moves stop.
 - **Stall Grace / Stall Timeout / Stall Min Progress** — raising must make progress (0.2°) at least every Timeout after Grace, or FAULT. Tuned from field data: 20 s / 15 s.
 - **Empty Raise Rate Min (% per s)** — early climb at/above this = empty (§5.1). Ships at 99 (= never empty) until tuned.
-- **Heavy Boat Raise Rate Max (% per s)** — early climb at/below this = Cobalt/heavy. This install **0.60 %/s**; between this and Empty = other/light boat. Both boat bands use the boat Lift shutoff; only Confirmed empty uses Empty Max.
+- **Heavy Boat Raise Rate Max (% per s)** — early climb at or below this is the Cobalt. Use **0.50**. Between this and Empty Raise Rate Min is Crestliner class.
+- **Lift Goal Crestliner Class / Lift Goal Light or Empty (in)** — bunk height above the water that Lift aims for with those loads. Default 42. The controller never goes below the Cobalt height or too close to Empty Max, whatever is entered. A load that can't reach the goal stops and holds where it is.
 - **Maintain Sag Deadband / Persist / Min Interval / Settle Delay / Smoothing** — when a sag counts and how often a top-up may fire. Defaults make a Ready top-up eligible after roughly four minutes below the trigger.
 - **Ready Recovery Floor** — maximum allowed drop below Ready for automatic inflation (default 5 %). It must exceed the sag deadband; crossing it inhibits recovery and requires an operator.
 - **Air Alert Sealed Drop / Sag Rate / Visit Events** — the three Air Loss Alert triggers (§15.5).

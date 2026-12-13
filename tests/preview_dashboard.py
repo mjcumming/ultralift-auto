@@ -1,7 +1,7 @@
 r"""Local dashboard fixture, never connects to the lift. Uses the project's PyYAML.
 
 Run: venv\Scripts\python tests\preview_dashboard.py
-Open http://127.0.0.1:8767/; select ?scene=normal|moving|fault|emergency|unknown|port|valves.
+Open http://127.0.0.1:8767/; select ?scene=normal|locked|moving|fault|emergency|unknown|port|valves.
 GET /test/requests reports requests sent by the browser. /test/drop closes SSE.
 """
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -28,7 +28,7 @@ def substitute(value):
     return value
 
 
-for domain in ('button', 'switch', 'number', 'binary_sensor', 'sensor', 'text_sensor', 'select'):
+for domain in ('button', 'switch', 'number', 'binary_sensor', 'sensor', 'text_sensor', 'select', 'lock'):
     for index, entry in enumerate(config.get(domain, [])):
         if 'name' not in entry or entry.get('internal') == 'true':
             continue
@@ -54,7 +54,7 @@ for domain in ('button', 'switch', 'number', 'binary_sensor', 'sensor', 'text_se
 def update(domain, name, value):
     data = entities[(domain, name)]
     data['value'] = value
-    data['state'] = ('ON' if value else 'OFF') if isinstance(value, bool) else 'NA' if value is None else str(value)
+    data['state'] = ('ON' if value else 'OFF') if isinstance(value, bool) else {1: 'LOCKED', 2: 'UNLOCKED'}[value] if domain == 'lock' else 'NA' if value is None else str(value)
     # Live updates intentionally omit name/domain metadata, like ESPHome DETAIL_STATE.
     delta = {key: data[key] for key in ('id', 'name_id', 'value', 'state')}
     for client in clients:
@@ -80,6 +80,7 @@ def scene(name):
         'switch': {'Auto-Maintain Height': True, 'Auto-Maintain Level': True, 'Bench Test (FSM off)': False,
                    'Bypass Mode': False, 'Blower Relay (Y1) — bench only': False},
         'select': {'Lift Command': 'Lift' if name == 'moving' else '—'},
+        'lock': {'Controls Lock': 1 if name == 'locked' else 2},
     }
     if name == 'moving':
         values['text_sensor'].update({'Lift Status':'Raising -> Lift','Lift Activity':'Raising','Lift Position':'Between',
@@ -192,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             if domain == 'number' and action == 'set':
                 update(domain,name,values['value'][0])
+            if domain == 'lock':
+                update(domain,name,1 if action == 'lock' else 2)
             if domain == 'switch':
                 update(domain,name,action == 'turn_on')
             if domain == 'button' and name in ('Lift','Ready','Guide','Lower','Go to Height'):

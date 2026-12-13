@@ -39,6 +39,7 @@
         <div class="info-strip"><span>Boat <strong id="boat">—</strong></span><span>Last stop <strong id="last-stop">—</strong></span></div>
       </section>
       <div id="message" role="status" aria-live="polite" hidden></div>
+      <section class="panel maintenance lock-panel"><div><span class="eyebrow">Controls lock</span><p id="lock-status">—</p></div><div class="toggles"><button id="lock-toggle" disabled>—</button></div></section>
       <section class="panel maintenance"><div><span class="eyebrow">Automatic maintenance</span><p id="maintenance-status">—</p></div><div class="toggles"><button data-toggle="Auto-Maintain Height" disabled>Height · —</button><button data-toggle="Auto-Maintain Level" disabled>Level · —</button></div></section>
       <details class="panel" id="diagnostics"><summary>Diagnostics <span>Readings & recent activity</span></summary><div id="diagnostic-rows" class="readings"></div></details>
       <details class="panel" id="advanced"><summary>Advanced <span>Calibration, tuning & service</span></summary><p class="help">Your existing calibration stays in place. These controls are for occasional adjustments and service.</p>
@@ -111,12 +112,14 @@
     const portDown = /port IMU offline/i.test(status);
     const bypass = flag('switch','Bypass Mode') === true || activity === 'Bypass';
     const pos = text('Lift Position');
+    // LockState: 1 = locked, 2 = unlocked. Unknown leaves the controls alone; the controller refuses on its own.
+    const locked = live && flag('lock','Controls Lock') === true;
     $('#connection').textContent = live ? 'Connected to lift' : 'Disconnected';
     $('#connection').className = `badge ${live ? 'online' : 'offline'}`;
     $('#headline').textContent = !live ? 'Waiting for connection' : bench ? 'Bench test active' : status.replace(' -> ', ' → ');
     $('#position').textContent = live ? pos : 'Unknown';
     $('.overview').classList.toggle('attention', live && (fault || emergency || bench || bypass || portAngle || portDown));
-    $('#connection-help').textContent = !live ? 'Live status is unavailable. Web controls are disabled; use the dock controls.' : bench ? 'Automatic control is suspended. Direct outputs are under Advanced → Service & bench.' : emergency ? 'Emergency response is active. Stop requests closed valves.' : fault ? 'Motion is inhibited. Stop acknowledges the fault.' : bypass ? 'Bypass is active. Stop exits Bypass and requests closed valves.' : manual ? 'Position feedback is unavailable. Lift and Lower use manual motion; use Stop to end the move.' : portAngle ? 'Starboard angle is unavailable. Destinations use the port sensor. Leveling stays off until starboard returns.' : portDown ? 'Port angle is unavailable. Destinations stay on starboard. Leveling stays off until port returns.' : 'Choose a destination. The lift controls its movement and leveling.';
+    $('#connection-help').textContent = !live ? 'Live status is unavailable. Web controls are disabled; use the dock controls.' : bench ? 'Automatic control is suspended. Direct outputs are under Advanced → Service & bench.' : emergency ? 'Emergency response is active. Stop requests closed valves.' : fault ? 'Motion is inhibited. Stop acknowledges the fault.' : bypass ? 'Bypass is active. Stop exits Bypass and requests closed valves.' : manual ? 'Position feedback is unavailable. Lift and Lower use manual motion; use Stop to end the move.' : portAngle ? 'Starboard angle is unavailable. Destinations use the port sensor. Leveling stays off until starboard returns.' : portDown ? 'Port angle is unavailable. Destinations stay on starboard. Leveling stays off until port returns.' : locked ? 'Controls are locked. Stop still works, and the lift keeps its height and level.' : 'Choose a destination. The lift controls its movement and leveling.';
     const notices = [];
     if (bench) notices.push('Bench test is active. Stop commands all three outputs off.');
     if (!emergency && !fault && !bypass && flag('binary_sensor','Lift Problem')) notices.push(status);
@@ -131,7 +134,7 @@
     const place = {Lift:'Lifted',Ready:'Ready',Guide:'Guide',Lower:'Lowered'};
     for (const button of document.querySelectorAll('[data-command]')) {
       const name = button.dataset.command;
-      button.disabled = !live || !named('button',name) || (name === 'Stop' ? stopBusy : busy || bench || fault || emergency || bypass || status === '—' || (manual && (name === 'Ready' || name === 'Guide')));
+      button.disabled = !live || !named('button',name) || (name === 'Stop' ? stopBusy : busy || locked || bench || fault || emergency || bypass || status === '—' || (manual && (name === 'Ready' || name === 'Guide')));
       button.classList.toggle('selected', live && !going && place[name] === pos);
       button.classList.toggle('destination', live && going === name);
     }
@@ -147,9 +150,15 @@
     const targetKnown = targetValue !== null && targetBounds.every(v => v !== null) && targetBounds[2] > 0;
     if (targetKnown) [targetInput.min, targetInput.max, targetInput.step] = targetBounds.map(String);
     if (!targetInput.dataset.dirty && document.activeElement !== targetInput) targetInput.value = live && targetValue !== null ? targetValue : '';
-    const heightGoBlocked = !live || busy || !targetKnown || !named('button','Go to Height') || bench || fault || emergency || bypass || manual || status === '—';
+    const heightGoBlocked = !live || busy || locked || !targetKnown || !named('button','Go to Height') || bench || fault || emergency || bypass || manual || status === '—';
     targetInput.disabled = heightGoBlocked;
     $('#height-go').disabled = heightGoBlocked;
+    const lock = named('lock','Controls Lock');
+    const canLock = activity === 'Idle' || activity === 'Leveling' ? pos === 'Lifted' && !bench : false;
+    $('#lock-status').textContent = !live || !lock ? 'Waiting for live status' : locked ? 'Locked. At the dock, hold the two lit buttons for 3 seconds to unlock.' : canLock ? 'Unlocked. At the dock, hold the two outside buttons for 3 seconds to lock.' : 'Unlocked. Raise the lift to lock it.';
+    $('#lock-toggle').textContent = locked ? 'Unlock controls' : 'Lock controls';
+    $('#lock-toggle').disabled = !live || busy || !lock || (!locked && !canLock);
+    $('#lock-toggle').setAttribute('aria-pressed', String(locked));
     const level = live ? text('Level Status') : 'Unknown';
     const [levelState, ...levelDetails] = level.split(' — ');
     const levelKnown = ['Level OK','Leveling','Auto-level OFF'].includes(levelState);
@@ -192,15 +201,15 @@
         const known = value !== null && bounds.every(v => v !== null) && bounds[2] > 0;
         if (known) { [input.min, input.max, input.step] = bounds.map(String); }
         if (!input.dataset.dirty && document.activeElement !== input) input.value = live && value !== null ? value : '';
-        input.disabled = !live || busy || !known;
-        row.querySelector('button').disabled = !live || busy || !known;
+        input.disabled = !live || busy || locked || !known;
+        row.querySelector('button').disabled = !live || busy || locked || !known;
         row.querySelector('.reported').textContent = `Reported: ${live ? data.state ?? '—' : '—'}`;
       } else if (data.domain === 'switch') {
         const on = live ? flag('switch', data.name) : null;
         row.textContent = `${data.name} · ${on === null ? '—' : on ? 'On' : 'Off'}`;
-        row.disabled = !live || busy || on === null || (isRelay(data) && !bench) || (data.name === 'Test: inject level fail' && bench) || (data.name === 'Bypass Mode' && (bench || emergency));
+        row.disabled = !live || busy || locked || on === null || (isRelay(data) && !bench) || (data.name === 'Test: inject level fail' && bench) || (data.name === 'Bypass Mode' && (bench || emergency));
         row.setAttribute('aria-pressed', String(on === true));
-      } else if (data.domain === 'button') row.disabled = !live || busy;
+      } else if (data.domain === 'button') row.disabled = !live || busy || (locked && data.name !== 'Restart');
       else row.querySelector('strong').textContent = live ? data.state ?? '—' : '—';
     }
     const up = live ? number('sensor','Uptime') : null;
@@ -236,6 +245,10 @@
       return false;
     } finally { clearTimeout(timeout); pending.delete(controller); if (isStop) stopBusy = false; render(); }
   }
+  function toggleLock() {
+    const locked = flag('lock','Controls Lock'); if (locked === null) return;
+    return command(named('lock','Controls Lock'), locked ? 'unlock' : 'lock', {}, !locked);
+  }
   function toggle(name) {
     const value = flag('switch',name); if (value === null) return;
     return command(named('switch',name), value ? 'turn_off' : 'turn_on', {}, !value);
@@ -257,6 +270,7 @@
     delete input.dataset.dirty;
     await command(button, 'press');
   });
+  $('#lock-toggle').addEventListener('click', toggleLock);
   document.querySelectorAll('[data-toggle]').forEach(button => button.addEventListener('click', () => toggle(button.dataset.toggle)));
   function openEvents() {
     const previous = events;

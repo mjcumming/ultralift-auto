@@ -72,7 +72,7 @@ substitutions:
   S_LOWERED_VENT: "6"
   S_EMERG: "7"      # emergency descent (ADR-015): Ready first, maybe Lowered
   # ---- go-to mode codes (global goto_mode) ----
-  M_LIFT: "0"       # stored position — boat ceiling or empty ceiling (§5.1)
+  M_LIFT: "0"       # stored position — goal height depends on the load (§5.1)
   M_READY: "1"      # almost down, not yet floating
   M_LOWER: "2"      # all the way down (boat floats free)
   M_MAX: "3"        # retired — Lift Max is no longer a mode (slot kept)
@@ -124,9 +124,11 @@ esphome:
     - boot_settle.h
     - rest_level.h
     - finish_level.h
+    - lift_goal.h
+    - dock_buttons.h
   project:
     name: ultralift.boat_lift
-    version: "0.11.7 (2026-10-09)"  # a confirmed Lower keeps venting through the arrival ring
+    version: "0.12.0 (2026-12-13)"  # Lift goal by load, controls lock, dock moves on release
 
 esp32:
   board: esp32dev
@@ -496,12 +498,34 @@ globals:
     type: int
     restore_value: no
     initial_value: "0"
-  # Lift shutoff % — boat ceiling (Lift Target % of cal_up) or empty ceiling
-  # (same fraction of cal_max). Fail-safe: unknown / any boat → boat ceiling.
+  # Lift shutoff % — where Lift stops and height is kept (ADR-021). Cobalt or
+  # unknown → Lift Target % of cal_up. Lighter loads → their inch goal. If the
+  # load stopped climbing first, lift_hold_pct wins.
   - id: lift_shutoff_pct
     type: float
     restore_value: no
     initial_value: "NAN"
+  # Height where this load stopped climbing (NAN = reached its goal). Kept
+  # through a reboot so the keeper does not chase a goal it cannot reach.
+  # Cleared as soon as the lift is sent down.
+  - id: lift_hold_pct
+    type: float
+    restore_value: yes
+    initial_value: "NAN"
+  # ADR-022 controls lock. Blocks people, never Stop, the keepers, or the
+  # emergency descent. Survives a power cut.
+  - id: controls_locked
+    type: bool
+    restore_value: yes
+    initial_value: "false"
+  - id: lock_hint_until          # a press was refused: blink the two to hold
+    type: unsigned long
+    restore_value: no
+    initial_value: "0"
+  - id: lock_refused_until       # lock hold refused (not raised and still)
+    type: unsigned long
+    restore_value: no
+    initial_value: "0"
   # Stop must be able to seal the valves even while parked in LOWERED_VENT.
   # Cleared by the next accepted position request (including another Lower press).
   - id: lowered_vent_stopped
@@ -687,10 +711,9 @@ globals:
     initial_value: "0.0"
 
   # ---- boat presence, classified from RAISE speed only (rev F→G, §5.1) ----
-  # Fail-safe: unknown => boat_present ON + boat_heavy ON (boat Lift shutoff).
-  # Lift uses two shutoffs: confirmed empty → empty-max ceiling; any boat or
-  # unknown → boat (Cobalt) ceiling. Persisted; resets to unknown/presumed-
-  # heavy at LOWERED_VENT / bypass.
+  # Fail-safe: unknown => boat_present ON + boat_heavy ON (Cobalt Lift goal).
+  # Three classes (ADR-021): Cobalt, Crestliner-class, light or empty. Persisted;
+  # resets to unknown/presumed-heavy at LOWERED_VENT / bypass.
   - id: boat_present
     type: bool
     restore_value: yes
@@ -703,7 +726,15 @@ globals:
     type: bool                   # false = fail-safe UNKNOWN; persisted until Lowered/bypass
     restore_value: yes
     initial_value: "false"
-  - id: presence_start_pct       # master height % when the raise began (NAN = not armed)
+  - id: presence_basis           # sensors the rate is measured on (3 = both, averaged)
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: last_raise_rate          # %/s from the last completed classification window
+    type: float
+    restore_value: yes
+    initial_value: "NAN"
+  - id: presence_start_pct       # height % when the raise began (NAN = not armed)
     type: float
     restore_value: no
     initial_value: "NAN"
@@ -839,6 +870,7 @@ number:
     lambda: 'return id(cal_angle_down);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_down) = x;
           id(cal_down_done) = true;
           ESP_LOGI("cal", "LOWERED adjusted to %.2f deg (zone: > %.2f)",
@@ -855,6 +887,7 @@ number:
     lambda: 'return id(cal_angle_float);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_float) = x;
           id(cal_float_done) = true;
           float rt = id(zone_tol_deg).state;
@@ -872,6 +905,7 @@ number:
     lambda: 'return id(cal_angle_up);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_up) = x;
           id(cal_up_done) = true;
           ESP_LOGI("cal", "LIFT adjusted to %.2f deg", x);
@@ -887,6 +921,7 @@ number:
     lambda: 'return id(cal_angle_max);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_max) = x;
           id(cal_max_done) = true;
           float mt = id(zone_tol_deg).state;
@@ -907,6 +942,7 @@ number:
     lambda: 'return id(cal2_angle_down);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_down) = x;
           id(cal2_down_done) = true;
           ESP_LOGI("cal", "SLAVE LOWERED adjusted to %.2f deg", x);
@@ -922,6 +958,7 @@ number:
     lambda: 'return id(cal2_angle_float);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_float) = x;
           id(cal2_float_done) = true;
           ESP_LOGI("cal", "SLAVE READY adjusted to %.2f deg", x);
@@ -937,6 +974,7 @@ number:
     lambda: 'return id(cal_angle_guide);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_guide) = x;
           id(cal_guide_done) = true;
           float gt = id(zone_tol_deg).state;
@@ -954,6 +992,7 @@ number:
     lambda: 'return id(cal2_angle_guide);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_guide) = x;
           id(cal2_guide_done) = true;
           ESP_LOGI("cal", "SLAVE GUIDE adjusted to %.2f deg", x);
@@ -969,6 +1008,7 @@ number:
     lambda: 'return id(cal2_angle_up);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_up) = x;
           id(cal2_up_done) = true;
           ESP_LOGI("cal", "SLAVE LIFT adjusted to %.2f deg", x);
@@ -984,6 +1024,7 @@ number:
     lambda: 'return id(cal2_angle_max);'
     set_action:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_max) = x;
           id(cal2_max_done) = true;
           ESP_LOGI("cal", "SLAVE EMPTY MAX adjusted to %.2f deg", x);
@@ -1001,13 +1042,44 @@ number:
     unit_of_measurement: "%"
     entity_category: config
 
+  # Lift goals for anything lighter than the Cobalt, in Bunk Height inches
+  # (ADR-021). The jet ski ran out of lift at about 44 in on this dock. A load
+  # that cannot reach its goal stops where it stops climbing.
+  - platform: template
+    name: "Lift Goal Crestliner Class"
+    id: lift_goal_mid_in
+    web_server: {sorting_group_id: group_config, sorting_weight: 40.2}
+    optimistic: true
+    restore_value: true
+    initial_value: 42
+    min_value: 20
+    max_value: 48
+    step: 0.5
+    unit_of_measurement: "in"
+    mode: box
+    entity_category: config
+  - platform: template
+    name: "Lift Goal Light or Empty"
+    id: lift_goal_light_in
+    web_server: {sorting_group_id: group_config, sorting_weight: 40.4}
+    optimistic: true
+    restore_value: true
+    initial_value: 42
+    min_value: 20
+    max_value: 48
+    step: 0.5
+    unit_of_measurement: "in"
+    mode: box
+    entity_category: config
+
   # THE one tolerance for every "at position" band (rev H: also absorbed the old
   # Position Tolerance % — the supervisor converts this to % of span as zone_tol_pct):
   #   lowered band:  angle > (cal lowered − this)         (one-sided; lowered = high angle)
   #   ready band:    cal ready ± this
   #   lift band:     height ≥ boat Lift Target % − (this as %)
-  # Lift Target % is how close we approach the load-selected ceiling (boat or
-  # empty) so a heavier day still arrives — do not set to 100.
+  # Lift Target % is how close the Cobalt gets to its captured ceiling, and the
+  # closest any load gets to Empty Max, so a heavier day still arrives — do not
+  # set to 100.
   - platform: template
     name: "Zone Tolerance (°)"
     id: zone_tol_deg
@@ -1197,14 +1269,14 @@ number:
     unit_of_measurement: "°"
     entity_category: config
 
-  # ---- boat-presence classifier (rev G — three bands) ----
-  # Early climb rate over the first 15 %-points:
-  #   rate >= Empty Raise Rate Min     -> EMPTY          (empty-max Lift shutoff)
-  #   rate <= Heavy Boat Raise Rate Max -> HEAVY/Cobalt  (boat Lift shutoff)
-  #   in between                       -> LIGHT boat     (boat Lift shutoff)
-  # Empty ships at 99 (untuned = never empty). Heavy ships tuned for this
-  # install (Cobalt ~0.40–0.54 %/s, Crestliner ~0.69 %/s); raise toward Empty
-  # on a fresh dock until two loaded baselines exist.
+  # ---- load classifier (ADR-021, three bands) ----
+  # Climb rate over the first 15 %-points of a raise that starts at Ready or below:
+  #   rate >= Empty Raise Rate Min      -> LIGHT or EMPTY     (Lift Goal Light or Empty)
+  #   rate <= Heavy Boat Raise Rate Max -> COBALT             (Lift Target %)
+  #   in between                        -> CRESTLINER class   (Lift Goal Crestliner Class)
+  # Empty ships at 99 (untuned). This install, on the October 2026 calibration:
+  # Cobalt 0.37, Crestliner 0.55, empty 2.17 %/s. Recapturing Lift or Lowered
+  # rescales these rates; recheck both sliders after any recapture.
   - platform: template
     name: "Empty Raise Rate Min (% per s)"   # '/' is reserved in ESPHome URL paths
     id: empty_raise_rate_min
@@ -1224,7 +1296,8 @@ number:
     web_server: {sorting_group_id: group_advanced, sorting_weight: 34}
     optimistic: true
     restore_value: true
-    initial_value: 0.60        # this install: Cobalt-class at/below; Crestliner above
+    initial_value: 0.50        # was 0.60 on the August scale. Flash-persisted:
+                               # OTA does not move a live device; set it to 0.50.
     min_value: 0.05
     max_value: 99
     step: 0.05
@@ -1425,7 +1498,9 @@ switch:
     entity_category: config
     web_server: {sorting_group_id: group_bench, sorting_weight: 10}
     turn_on_action:
-      - lambda: 'id(test_mode) = true;'
+      - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "bench test refused: controls locked"); return; }
+          id(test_mode) = true;
     turn_off_action:
       - lambda: 'id(test_mode) = false;'
       - script.execute: apply_outputs    # re-assert safe FSM outputs on exit
@@ -1555,7 +1630,9 @@ output:
 # ---------------------------------------------------------------------------
 #  Inputs — buttons emit INTENTS. (No hardware top-limit fitted; raising stops
 #  on the calibrated Top angle + blower watchdog/runtime cap.)
-#  Mode buttons retarget mid-motion (last press wins); Stop cancels to HOLD.
+#  Mode buttons run when let go, and only if no other button was down with
+#  them, so a two-button hold cannot start a move (ADR-022). They retarget
+#  mid-motion (last press wins). Stop acts on press and cancels to HOLD.
 #  'inverted: true' => contact-closed reads as true.
 # ---------------------------------------------------------------------------
 binary_sensor:
@@ -1654,9 +1731,10 @@ binary_sensor:
     filters: [delayed_on: 30ms]
     on_press:
       - logger.log: {format: "INPUT: Button LIFT (DI13) PRESSED", tag: "input_test", level: INFO}
-      - script.execute: request_goto_top
+      - script.execute: dock_gesture_update
     on_release:
       - logger.log: {format: "INPUT: Button LIFT (DI13) released", tag: "input_test", level: INFO}
+      - script.execute: dock_gesture_update   # the move runs here, on release
 
   - platform: gpio
     id: btn_stop
@@ -1674,9 +1752,11 @@ binary_sensor:
     # Dock long-hold Bypass removed — use Bypass Mode (web/HA) or panel Diagnostics.
     on_press:
       - logger.log: {format: "INPUT: Button STOP (DI12) PRESSED", tag: "input_test", level: INFO}
-      - script.execute: request_stop
+      - script.execute: request_stop            # on press, never waits for a gesture
+      - script.execute: dock_gesture_update
     on_release:
       - logger.log: {format: "INPUT: Button STOP (DI12) released", tag: "input_test", level: INFO}
+      - script.execute: dock_gesture_update
 
   - platform: gpio
     id: btn_lowered
@@ -1692,9 +1772,10 @@ binary_sensor:
     filters: [delayed_on: 30ms]
     on_press:
       - logger.log: {format: "INPUT: Button LOWER (DI16) PRESSED", tag: "input_test", level: INFO}
-      - script.execute: request_goto_lowered
+      - script.execute: dock_gesture_update
     on_release:
       - logger.log: {format: "INPUT: Button LOWER (DI16) released", tag: "input_test", level: INFO}
+      - script.execute: dock_gesture_update   # the move runs here, on release
 
   - platform: gpio
     id: btn_ready
@@ -1710,9 +1791,10 @@ binary_sensor:
     filters: [delayed_on: 30ms]
     on_press:
       - logger.log: {format: "INPUT: Button READY (DI11) PRESSED", tag: "input_test", level: INFO}
-      - script.execute: request_goto_ready
+      - script.execute: dock_gesture_update
     on_release:
       - logger.log: {format: "INPUT: Button READY (DI11) released", tag: "input_test", level: INFO}
+      - script.execute: dock_gesture_update   # the move runs here, on release
 
   # ---- Valve position feedback (CR502 aux contacts) ----
   #   Instrumentation for now: reports the valve's REAL end-stop position independent of
@@ -1871,6 +1953,36 @@ sensor:
       return ${bunk_lowered_waterline_in}
              + ${arm_length_in} * (sinf(cal_down * d2r)
                                   - sinf(id(height_angle) * d2r));
+
+  # Where Lift would stop right now, in the same inches as Bunk Height.
+  - platform: template
+    name: "Lift Goal"
+    id: lift_goal_in
+    web_server: {sorting_group_id: group_status, sorting_weight: 22}
+    unit_of_measurement: "in"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      if (!id(height_ok) || std::isnan(id(lift_shutoff_pct))) return NAN;
+      const float d2r = M_PI / 180.0f;
+      bool port = id(height_src) == 2;
+      float cal_down = port ? id(cal2_angle_down) : id(cal_angle_down);
+      float cal_up = port ? id(cal2_angle_up) : id(cal_angle_up);
+      float theta = cal_down + (cal_up - cal_down) * id(lift_shutoff_pct) / 100.0f;
+      return ${bunk_lowered_waterline_in}
+             + ${arm_length_in} * (sinf(cal_down * d2r) - sinf(theta * d2r));
+  # The number the load classifier judged. Recorded long-term so a new boat's
+  # rate is still there when the sliders are next reviewed.
+  - platform: template
+    name: "Last Raise Rate"
+    id: last_raise_rate_sensor
+    entity_category: diagnostic
+    state_class: measurement
+    web_server: {sorting_group_id: group_diag, sorting_weight: 18.5}
+    unit_of_measurement: "%/s"
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: 'return id(last_raise_rate);'
 
   # ---- leveling data products (single-source globals, 250 ms supervisor) ----
   # Level Error lives in Diagnostics (rev E.1): at rest it just reflects the
@@ -2275,9 +2387,9 @@ text_sensor:
     update_interval: 1s
     lambda: |-
       if (!id(boat_load_known)) return std::string("Unknown");
-      if (!id(boat_present)) return std::string("Confirmed empty");
+      if (!id(boat_present)) return std::string("Light or empty");
       return id(boat_heavy) ? std::string("Confirmed Cobalt")
-                            : std::string("Confirmed other boat");
+                            : std::string("Crestliner class");
 
 # ---------------------------------------------------------------------------
 #  HA-facing controls (mirror the dock buttons through the SAME intents)
@@ -2324,6 +2436,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 51}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_up) = id(current_angle);
           id(cal_up_done) = true;
           id(cal_num_top).publish_state(id(cal_angle_up));
@@ -2334,6 +2447,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 50}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_max) = id(current_angle);
           id(cal_max_done) = true;
           id(cal_num_max).publish_state(id(cal_angle_max));
@@ -2346,6 +2460,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 52}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_float) = id(current_angle);
           id(cal_float_done) = true;
           id(cal_num_ready).publish_state(id(cal_angle_float));
@@ -2358,6 +2473,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 52.5}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_guide) = id(current_angle);
           id(cal_guide_done) = true;
           id(cal_num_guide).publish_state(id(cal_angle_guide));
@@ -2370,6 +2486,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 53}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal_angle_down) = id(current_angle);
           id(cal_down_done) = true;
           id(cal_num_lowered).publish_state(id(cal_angle_down));
@@ -2383,6 +2500,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 55}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_up) = id(current_angle2);
           id(cal2_up_done) = true;
           id(cal2_num_top).publish_state(id(cal2_angle_up));
@@ -2393,6 +2511,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 54}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_max) = id(current_angle2);
           id(cal2_max_done) = true;
           id(cal2_num_max).publish_state(id(cal2_angle_max));
@@ -2403,6 +2522,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 56}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_float) = id(current_angle2);
           id(cal2_float_done) = true;
           id(cal2_num_ready).publish_state(id(cal2_angle_float));
@@ -2413,6 +2533,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 56.5}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_guide) = id(current_angle2);
           id(cal2_guide_done) = true;
           id(cal2_num_guide).publish_state(id(cal2_angle_guide));
@@ -2423,6 +2544,7 @@ button:
     web_server: {sorting_group_id: group_config, sorting_weight: 57}
     on_press:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "calibration refused: controls locked"); return; }
           id(cal2_angle_down) = id(current_angle2);
           id(cal2_down_done) = true;
           id(cal2_num_lowered).publish_state(id(cal2_angle_down));
@@ -2469,6 +2591,21 @@ select:
           else if (x == "Lower") id(request_goto_lowered)->execute();
 
 # ---------------------------------------------------------------------------
+#  Controls lock (ADR-022). Same two scripts as the dock hold. Locking is
+#  refused unless the lift is raised and still; unlocking always works.
+# ---------------------------------------------------------------------------
+lock:
+  - platform: template
+    name: "Controls Lock"
+    id: controls_lock
+    web_server: {sorting_group_id: group_control, sorting_weight: 6}
+    lambda: 'return id(controls_locked) ? lock::LOCK_STATE_LOCKED : lock::LOCK_STATE_UNLOCKED;'
+    lock_action:
+      - script.execute: request_lock
+    unlock_action:
+      - script.execute: request_unlock
+
+# ---------------------------------------------------------------------------
 #  HA cover — everyday envelope only: raise/open = Lift, lower/close = Ready,
 #  Stop = Stop. device_class blind (no tilt) so assistants say raise/lower
 #  rather than treating it as a garage door. Position is Lift Height %
@@ -2507,6 +2644,55 @@ cover:
 #  Latched moves, no hold-to-run.
 # ---------------------------------------------------------------------------
 script:
+  # ---- controls lock (ADR-022) ----
+  - id: request_lock
+    then:
+      - lambda: |-
+          if (id(controls_locked)) return;
+          if (id(test_mode) || id(lift_state) != ${S_HOLD} || !id(height_ok) || !id(pos_at_top)) {
+            id(lock_refused_until) = millis() + 2000UL;
+            ESP_LOGW("lock", "lock refused: the lift must be raised and still");
+            return;
+          }
+          id(controls_locked) = true;
+          id(lock_hint_until) = 0;
+          global_preferences->sync();    // a power cut right after locking must not lose it
+          ESP_LOGI("lock", "controls LOCKED");
+  - id: request_unlock
+    then:
+      - lambda: |-
+          if (!id(controls_locked)) return;
+          id(controls_locked) = false;
+          id(lock_hint_until) = 0;
+          global_preferences->sync();
+          ESP_LOGI("lock", "controls UNLOCKED");
+
+  # ---- dock buttons: called on every press and release, and every 50 ms so a
+  #      hold completes while the buttons are still down. See dock_buttons.h. ----
+  - id: dock_gesture_update
+    then:
+      - lambda: |-
+          static ultralift::DockButtons buttons;
+          std::uint8_t down = (id(btn_top).state     ? ultralift::kBtnLift  : 0)
+                            | (id(btn_ready).state   ? ultralift::kBtnReady : 0)
+                            | (id(btn_stop).state    ? ultralift::kBtnStop  : 0)
+                            | (id(btn_lowered).state ? ultralift::kBtnLower : 0);
+          ultralift::GestureResult g = ultralift::dock_gesture(buttons, down, millis());
+          if (g.kind == ultralift::Gesture::None) return;
+          if (g.kind == ultralift::Gesture::LockHold) {
+            if (id(controls_locked)) id(request_unlock)->execute();
+            else                     id(request_lock)->execute();
+            return;
+          }
+          if (id(controls_locked)) {
+            id(lock_hint_until) = millis() + 4000UL;   // blink the two to hold
+            return;
+          }
+          if (g.kind != ultralift::Gesture::Tap) return;
+          if (g.buttons == ultralift::kBtnLift)       id(request_goto_top)->execute();
+          else if (g.buttons == ultralift::kBtnReady) id(request_goto_ready)->execute();
+          else if (g.buttons == ultralift::kBtnLower) id(request_goto_lowered)->execute();
+
   # ---- go-to-position core: pick raise vs lower from current height ----
   # Raising starts blower + valve TOGETHER (rev H) — no valve-opening interlock;
   # a few seconds of dead-heading against the opening valve is accepted by design.
@@ -2627,6 +2813,7 @@ script:
   - id: request_goto_top
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "Lift refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: LIFT press ignored"); return; }
           id(user_cmd_move) = true;   // every request_* caller is a person
           if (id(height_ok)) {
@@ -2640,6 +2827,7 @@ script:
   - id: request_goto_lowered
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "Lower refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: LOWER press ignored"); return; }
           id(user_cmd_move) = true;
           if (id(height_ok)) id(do_goto)->execute(0.0f, ${M_LOWER});
@@ -2647,6 +2835,7 @@ script:
   - id: request_goto_ready      # mid-position needs trusted position; no manual fallback
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "Ready refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: READY press ignored"); return; }
           id(user_cmd_move) = true;
           if (!id(height_ok)) { ESP_LOGW("fsm","Ready needs a trusted angle"); return; }
@@ -2661,6 +2850,7 @@ script:
   - id: request_goto_guide      # like Ready: trusted angle, captured setpoint, sealed rest
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "Guide refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: GUIDE press ignored"); return; }
           id(user_cmd_move) = true;
           if (!id(height_ok)) { ESP_LOGW("fsm","Guide needs a trusted angle"); return; }
@@ -2679,6 +2869,7 @@ script:
   - id: request_goto_height
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "height go refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: height go ignored"); return; }
           id(user_cmd_move) = true;
           if (!id(height_ok)) { ESP_LOGW("fsm","height go needs a trusted angle"); return; }
@@ -2758,6 +2949,7 @@ script:
   - id: enter_bypass
     then:
       - lambda: |-
+          if (id(controls_locked)) { ESP_LOGW("lock", "bypass refused: controls locked"); return; }
           if (id(test_mode)) { ESP_LOGI("fsm","bench test: bypass ignored"); return; }
           if (id(lift_state) == ${S_EMERG} || id(emerg_lock)) return;
           if (id(lift_state) == ${S_BYPASS}) return;       // already in bypass
@@ -2768,7 +2960,7 @@ script:
           id(boat_load_known) = false;
           id(lift_state) = ${S_BYPASS};          // BYPASS: apply_outputs opens valve, blower off
           ESP_LOGW("fsm", "BYPASS engaged -> valve OPEN, blower OFF (hands-off)");
-      - lambda: 'id(bypass_mode_switch).publish_state(true);'
+      - lambda: 'id(bypass_mode_switch).publish_state(id(lift_state) == ${S_BYPASS});'
       - script.execute: apply_outputs
 
   - id: exit_bypass
@@ -2970,7 +3162,12 @@ interval:
   #   3 s flash / 10 s dark    an IMU is untrusted (go-to still works on the other)
   #   slow double-blink        Wi-Fi down, and nothing above is wrong
   # Bypass turns the three position rings off so a venting lift is not a normal night.
-  # Red priority: latch flash, then solid while moving, then IMU, then Wi-Fi.
+  # Locked (ADR-022): white and red solid, the middle two off. Hold the lit pair.
+  # Red priority: latch flash, then locked, then solid while moving, then IMU,
+  # then Wi-Fi.
+  - interval: 50ms
+    then:
+      - script.execute: dock_gesture_update
   - interval: 100ms
     then:
       - lambda: |-
@@ -2997,6 +3194,20 @@ interval:
           else if (sensor_bad)       stop_on = sensor_gap;
           else if (!id(wifi_sta).is_connected()) stop_on = wifi_pulse;
           else                       stop_on = false;
+          // ADR-022: locked = the two outside rings, which are the two to hold.
+          // A latch (fault, emergency, bypass) keeps its own pattern. A refused
+          // press blinks the pair; a refused lock blinks red alone.
+          unsigned long t_now = millis();
+          bool hint    = id(lock_hint_until) != 0 && (long)(id(lock_hint_until) - t_now) > 0;
+          bool refused = id(lock_refused_until) != 0 && (long)(id(lock_refused_until) - t_now) > 0;
+          if (!hint) id(lock_hint_until) = 0;
+          if (!refused) id(lock_refused_until) = 0;
+          if (id(controls_locked) && (!latch || hint)) {
+            top_on = stop_on = hint ? flash : true;
+            rdy_on = low_on = false;
+          } else if (refused && !latch) {
+            stop_on = flash;
+          }
           (top_on  ? id(led_top).turn_on()     : id(led_top).turn_off());
           (rdy_on  ? id(led_ready).turn_on()   : id(led_ready).turn_off());
           (low_on  ? id(led_lowered).turn_on() : id(led_lowered).turn_off());
@@ -3022,6 +3233,42 @@ interval:
             }
           }
 
+          // ---- switches that were refused go back to what is true (a template
+          //      switch publishes ON after its action, refused or not) ----
+          if (id(bench_test_mode).state && !id(test_mode)) id(bench_test_mode).publish_state(false);
+          if (id(bypass_mode_switch).state && id(lift_state) != ${S_BYPASS})
+            id(bypass_mode_switch).publish_state(false);
+          if (id(controls_locked) && id(test_inject_level_fail).state) {
+            id(test_inject_level_fail).publish_state(false);
+            ESP_LOGW("lock", "inject level fail refused: controls locked");
+          }
+
+          // ---- Lift goal for the load (ADR-021). One function, used everywhere
+          //      below that needs the shutoff. src: 1 = starboard, 2 = port. ----
+          {
+            int st = id(lift_state);
+            if (!std::isnan(id(lift_hold_pct))
+                && (st == ${S_LOWERING} || st == ${S_EMERG} || st == ${S_LOWERED_VENT} || st == ${S_BYPASS}))
+              id(lift_hold_pct) = NAN;   // sent down: the next raise starts over
+          }
+          auto lift_goal_for = [&](int src) -> float {
+            if (std::isfinite(id(lift_hold_pct))) return id(lift_hold_pct);
+            bool port = src == 2;
+            ultralift::LiftGeometry g;
+            g.arm_in = ${arm_length_in}f;
+            g.datum_in = ${bunk_lowered_waterline_in}f;
+            g.cal_down = port ? id(cal2_angle_down) : id(cal_angle_down);
+            g.cal_up   = port ? id(cal2_angle_up)   : id(cal_angle_up);
+            g.cal_max  = port ? id(cal2_angle_max)  : id(cal_angle_max);
+            g.max_done = port ? id(cal2_max_done)   : id(cal_max_done);
+            ultralift::Load load = !id(boat_load_known) ? ultralift::Load::Unknown
+                                 : !id(boat_present)    ? ultralift::Load::Light
+                                 : id(boat_heavy)       ? ultralift::Load::Cobalt
+                                                        : ultralift::Load::Mid;
+            return ultralift::lift_goal_pct(load, id(top_target_pct).state,
+                                            id(lift_goal_mid_in).state, id(lift_goal_light_in).state, g);
+          };
+
           // ---- angle freshness + sanity ----
           unsigned long fresh_ms = (unsigned long)(id(angle_fresh_seconds).state * 1000.0f);
           bool fresh = (now - id(angle_last_update)) < fresh_ms && id(angle_last_update) != 0;
@@ -3043,19 +3290,7 @@ interval:
                       ? (id(cal_angle_float) - id(cal_angle_down)) / span * 100.0f : NAN;
           id(guide_target_pct) = (id(have_cal) && id(cal_guide_done))
                       ? (id(cal_angle_guide) - id(cal_angle_down)) / span * 100.0f : NAN;
-          // Lift shutoff: confirmed empty uses Empty Max; any boat / unknown uses
-          // the boat (Cobalt) ceiling. Lift Target % is the always-reach fraction.
-          if (id(have_cal)) {
-            float frac = id(top_target_pct).state / 100.0f;
-            float boat_tgt = id(top_target_pct).state;
-            float empty_tgt = boat_tgt;
-            if (id(cal_max_done) && fabs(span) > 0.5f)
-              empty_tgt = (id(cal_angle_max) - id(cal_angle_down)) / span * 100.0f * frac;
-            bool empty = id(boat_load_known) && !id(boat_present);
-            id(lift_shutoff_pct) = empty ? empty_tgt : boat_tgt;
-          } else {
-            id(lift_shutoff_pct) = NAN;
-          }
+          id(lift_shutoff_pct) = id(have_cal) ? lift_goal_for(1) : NAN;
 
           // ---- angle TRUST: valid AND within the calibrated arm range (+ margin) ----
           bool x_plausible = true;
@@ -3128,13 +3363,7 @@ interval:
                   ? (id(cal2_angle_float) - id(cal2_angle_down)) / span_p * 100.0f : NAN;
               id(guide_target_pct) = id(cal2_guide_done)
                   ? (id(cal2_angle_guide) - id(cal2_angle_down)) / span_p * 100.0f : NAN;
-              float frac = id(top_target_pct).state / 100.0f;
-              float boat_tgt = id(top_target_pct).state;
-              float empty_tgt = boat_tgt;
-              if (id(cal2_max_done))
-                empty_tgt = (id(cal2_angle_max) - id(cal2_angle_down)) / span_p * 100.0f * frac;
-              bool empty_load = id(boat_load_known) && !id(boat_present);
-              id(lift_shutoff_pct) = empty_load ? empty_tgt : boat_tgt;
+              id(lift_shutoff_pct) = lift_goal_for(2);
               float tol = id(zone_tol_deg).state;
               id(pos_at_lowered) = id(cal2_down_done) && id(angle2_valid)
                   && id(current_angle2) > (id(cal2_angle_down) - tol);
@@ -3492,67 +3721,65 @@ interval:
                   unsigned long stall_ms = (unsigned long)(id(stall_timeout_seconds).state * 1000.0f);
                   if ((now - id(blower_on_since)) > grace_ms &&
                       (now - id(last_progress_time)) > stall_ms) {
-                    id(enter_fault)->execute("stall_no_progress");
+                    // ADR-021: stopped climbing at Lift height or above, and
+                    // level enough to park, is as high as this load goes.
+                    if (ultralift::stall_is_ceiling(id(goto_mode) == ${M_LIFT}, id(manual_move),
+                                                    id(height_ok) && id(pos_at_top), id(level_ok_now),
+                                                    fabsf(id(level_err_filt)),
+                                                    id(rest_level_trigger_pct).state)) {
+                      id(lift_hold_pct) = pct;
+                      id(lift_shutoff_pct) = pct;
+                      id(lift_state) = ${S_HOLD};
+                      id(level_catchup_start) = 0;
+                      id(last_stop_reason) = "as high as this load goes";
+                      ESP_LOGI("fsm", "raise stopped climbing at %.1f%% (goal %.1f%%) -> HOLD here",
+                               pct, id(goto_target_pct));
+                    } else {
+                      id(enter_fault)->execute("stall_no_progress");
+                    }
                   }
                 }
               }
             }
-            // ---- boat-presence classification (rev G): raise cycles ONLY ----
-            // Time the first PRESENCE_WINDOW %-points of climb; three bands:
-            //   >= Empty Raise Rate Min      -> EMPTY
-            //   <= Heavy Boat Raise Rate Max -> HEAVY / Cobalt (tower)
-            //   in between                   -> LIGHT / other boat
-            // Leveling throttle bias (rev F.2): master-closed under-reads
-            // (safe); slave-closed inflates master rate — ABORTS classification
-            // (previous latch holds). Classifies once per raise.
-            {
-              const float PRESENCE_WINDOW = 15.0f;   // %-points timed before deciding
-              if (!id(presence_classified) && id(level_throttle) == 2) {
-                id(presence_classified) = true;      // master rate inflated -> unusable
-                ESP_LOGI("presence", "slave-side throttle mid-window -> classification aborted (latch holds)");
-              }
-              if (!id(presence_classified) && !id(manual_move) && id(height_ok)
-                  && !std::isnan(pct) && !std::isnan(id(presence_start_pct))) {
-                float climb = pct - id(presence_start_pct);
-                if (climb >= PRESENCE_WINDOW) {
+            // ---- load classification (ADR-021): raises that start low ONLY ----
+            // Average of both sides, so leveling can keep working. Losing or
+            // gaining a sensor mid-window voids it. Judges once per raise.
+            if (!id(presence_classified) && !id(manual_move) && id(height_ok)
+                && !std::isnan(id(presence_start_pct))) {
+              int basis = ultralift::load_basis(id(level_ok_now), id(height_src));
+              if (basis != id(presence_basis)) {
+                id(presence_classified) = true;
+                ESP_LOGW("presence", "sensor changed mid-window -> no verdict, previous load stands");
+              } else {
+                float climb = ultralift::load_height(basis, pct, id(lift_pct), id(slave_pct))
+                              - id(presence_start_pct);
+                if (climb >= ultralift::kLoadWindowPct) {
                   float dt = (now - id(move_start_ms)) / 1000.0f;
-                  float rate = (dt > 0.5f) ? (climb / dt) : 0.0f;
-                  bool empty = rate >= id(empty_raise_rate_min).state;
-                  bool heavy = !empty && rate <= id(heavy_raise_rate_max).state;
+                  float rate = (dt > 0.5f) ? (climb / dt) : NAN;
+                  ultralift::Load load = ultralift::classify_load(
+                      rate, id(heavy_raise_rate_max).state, id(empty_raise_rate_min).state);
                   id(presence_classified) = true;
-                  id(boat_present) = !empty;
-                  id(boat_heavy) = empty ? false : heavy;
-                  id(boat_load_known) = true;
-                  const char* band = empty ? "EMPTY" : (heavy ? "COBALT/HEAVY" : "OTHER/LIGHT");
-                  ESP_LOGI("presence", "raise %.1f%% in %.1fs = %.2f %%/s -> %s (heavy <= %.2f, empty >= %.2f)",
-                           climb, dt, rate, band,
+                  id(last_raise_rate) = rate;
+                  id(boat_load_known) = load != ultralift::Load::Unknown;
+                  id(boat_present) = load != ultralift::Load::Light;
+                  id(boat_heavy) = load == ultralift::Load::Cobalt || load == ultralift::Load::Unknown;
+                  ESP_LOGI("presence", "raise %.1f%% in %.1fs = %.2f %%/s -> %s (Cobalt <= %.2f, light >= %.2f)",
+                           climb, dt, rate,
+                           load == ultralift::Load::Light  ? "LIGHT/EMPTY" :
+                           load == ultralift::Load::Mid    ? "CRESTLINER CLASS" :
+                           load == ultralift::Load::Cobalt ? "COBALT" : "UNKNOWN",
                            id(heavy_raise_rate_max).state, id(empty_raise_rate_min).state);
                 }
               }
-              // Recompute shutoff after this tick's verdict, then retarget Lift.
-              // Empty may raise the target mid-move; any boat / unknown stays
-              // on the boat ceiling (fail-safe).
-              if (id(height_src) == 1 || id(height_src) == 2) {
-                float frac = id(top_target_pct).state / 100.0f;
-                float boat_tgt = id(top_target_pct).state;
-                float empty_tgt = boat_tgt;
-                bool port_h = id(height_src) == 2;
-                float cal_up = port_h ? id(cal2_angle_up) : id(cal_angle_up);
-                float cal_down = port_h ? id(cal2_angle_down) : id(cal_angle_down);
-                float cal_max = port_h ? id(cal2_angle_max) : id(cal_angle_max);
-                bool max_done = port_h ? id(cal2_max_done) : id(cal_max_done);
-                float spn = cal_up - cal_down;
-                if (max_done && fabs(spn) > 0.5f)
-                  empty_tgt = (cal_max - cal_down) / spn * 100.0f * frac;
-                bool empty = id(boat_load_known) && !id(boat_present);
-                id(lift_shutoff_pct) = empty ? empty_tgt : boat_tgt;
-              }
+            }
+            // Follow this tick's verdict: a lighter load raises the target mid-move.
+            if (id(lift_state) == ${S_RAISING} && id(height_src) != 0) {
+              id(lift_shutoff_pct) = lift_goal_for(id(height_src));
               if (id(goto_mode) == ${M_LIFT} && !id(manual_move)
                   && !std::isnan(id(lift_shutoff_pct))
                   && fabs(id(goto_target_pct) - id(lift_shutoff_pct)) > 0.5f) {
-                ESP_LOGI("presence", "Lift shutoff %.0f%% -> %.0f%% (%s)",
-                         id(goto_target_pct), id(lift_shutoff_pct),
-                         (id(boat_load_known) && !id(boat_present)) ? "empty" : "boat");
+                ESP_LOGI("presence", "Lift goal %.0f%% -> %.0f%%",
+                         id(goto_target_pct), id(lift_shutoff_pct));
                 id(goto_target_pct) = id(lift_shutoff_pct);
               }
             }
@@ -3833,8 +4060,14 @@ interval:
               // arm the presence classifier on RAISE starts only (rev F) —
               // includes LOWERING→RAISING retarget reverse (fresh climb window)
               if (cs == ${S_RAISING} && !id(manual_move) && !std::isnan(id(lift_pct))) {
-                id(presence_start_pct) = id(lift_pct);
-                id(presence_classified) = false;
+                id(presence_basis) = ultralift::load_basis(id(level_ok_now), id(height_src));
+                float h0 = ultralift::load_height(id(presence_basis), id(lift_pct),
+                                                  id(lift_pct), id(slave_pct));
+                // Above Ready the Cobalt is already in its fast phase and would
+                // read as empty, so the previous verdict stands (ADR-021).
+                bool low = ultralift::load_window_allowed(h0);
+                id(presence_start_pct) = low ? h0 : NAN;
+                id(presence_classified) = !low;
               } else {
                 id(presence_start_pct) = NAN;
                 id(presence_classified) = true;

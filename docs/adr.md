@@ -67,6 +67,8 @@ In-move throttle follows Maintain Level on every go-to. Both switches **default 
 
 ## ADR-006 — Boat presence from raise rate; two Lift shutoffs
 
+**The Lift heights and the detection window are amended by [ADR-021](#adr-021--lift-height-depends-on-the-load).**
+
 **Decision:** Infer presence from early climb rate on raises (loaded is much slower than empty). Unknown = boat ON. **Lift is one command** with two shutoffs: confirmed empty → empty-max ceiling; any boat or unknown → boat (Cobalt) ceiling. Each ceiling is approached to `Lift Target %` so a heavier day still arrives. A Lift from unknown starts at the boat ceiling and **raises the target mid-move** if the verdict is empty.
 
 **Rationale:** A loaded lift cannot reach the empty-tank equilibrium, and boat weight varies (fuel, gear). A separate Lift Max mode is unnecessary once the beam/roof constraint is gone: every boat parks at the Cobalt height; only an empty lift uses the higher stored empty-max. Fail-safe polarity prefers the lower (boat) shutoff.
@@ -205,6 +207,8 @@ Stealing Ready would give up the walkable seal. Stealing Lowered would break con
 
 ## ADR-017 — Either IMU can run height; dock LEDs show commands and faults
 
+**The rings while locked, and when a button acts, are amended by [ADR-022](#adr-022--controls-lock).**
+
 **Decision:** Starboard remains the primary height source. If starboard is untrusted and port is trusted and calibrated, go-to, zones, stall progress, and height maintenance use **port’s** captures. If only port is untrusted, starboard keeps height. Leveling and the level hard stop still require **both**. One dead IMU gangs the valves and leaves `Lift Problem` on. Both dead drops to manual jog (Lift raises, Lower lowers, Ready and Guide refuse) until a sensor returns.
 
 Dock rings:
@@ -268,3 +272,64 @@ Feeding the low side is the wrong next step. If the high-side valve is open and 
 **Rationale:** 2026-10-08 22:37 CDT, the re-raise onto the boat ceiling. At about 95% the list was +0.3%, inside the 0.5% release. Starboard was the side still being fed while the port valve opened, and at the 97% target the list was −1.46%. That is inside the 1.5% deadband, so the raise sealed. The list then sat at about −1.6% all night. The sensors were already showing a tenth of a percent. The valve, not the inclinometer, is what cannot stop closer than the release band.
 
 **Consequence:** A normal raise no longer accepts a 1.5% list at the ceiling. A trim that cannot get inside 0.5% seals inside the old deadband and does not descend. A gap that is still past 1.5% when the catch-up timer ends still descends. Requires OTA.
+
+---
+
+## ADR-021 — Lift height depends on the load
+
+**Amends [ADR-006](#adr-006--boat-presence-from-raise-rate-two-lift-shutoffs).** Accepted 2026-12-13. Not yet installed.
+
+**Decision:** Lift stays one command. Its goal depends on how fast the load climbs:
+
+| Load | Climb rate | Lift goal |
+|---|---|---|
+| Cobalt, or unknown | ≤ 0.50 %/s | `Lift Target %` of the Cobalt ceiling, as before (97%, about 31 in) |
+| Crestliner class | between | `Lift Goal Crestliner Class`, 42 in |
+| Light or empty | ≥ `Empty Raise Rate Min` (1.20 %/s) | `Lift Goal Light or Empty`, 42 in |
+
+- The goals are bunk inches above the water. A lighter load's goal never falls below the Cobalt's, and never passes `Lift Target %` of the captured Empty Max.
+- The rate is the first 15% of climb, averaged over both sides. Leveling keeps working during it and no longer cancels the verdict. Losing or gaining a sensor does.
+- Only a raise that starts at or below 22% is judged. A raise from higher up keeps the previous verdict.
+- A Lift that stops climbing at Lift height or above, and is level enough to park, holds there and reports `as high as this load goes`. Automatic height keeping then holds that height until the lift is next lowered. Stopping anywhere lower is still a `stall_no_progress` fault.
+
+**Rationale:** A jet ski or the Crestliner can ride higher than the Cobalt, and a separate "as high as possible" command would be one more thing to remember. The jet ski stored in December 2026 sits at about 44 in, which is its limit, so the goal is 42 in. No peak was ever recorded for the Crestliner. The hold rule covers a load that can't reach its goal.
+
+The three raises in `field-data/`, read on the October 2026 calibration, are 0.37 %/s for the Cobalt, 0.55 for the Crestliner and 2.17 empty. The old 0.60 cutoff was tuned on an earlier calibration and would now call the Crestliner a Cobalt, so it becomes 0.50. The Cobalt climbs slowly only until about 40%, then runs at 1.4 %/s, which looks like an empty lift. That is why a verdict needs a low start.
+
+**Consequence:** `Heavy Boat Raise Rate Max` is stored on the device, so installing the firmware doesn't change it. Set it to 0.50 by hand. The jet ski's climb rate has never been measured. It may read as either of the two lighter classes, and both have the same goal today. `Last Raise Rate` records each verdict's rate for tuning.
+
+---
+
+## ADR-022 — Controls lock
+
+**Amends [ADR-017](#adr-017--either-imu-can-run-height-dock-leds-show-commands-and-faults).** Accepted 2026-12-13. Not yet installed.
+
+**Decision:** The controller has one lock, `Controls Lock`, for the dock buttons, web page, Home Assistant, voice, keypad and panel.
+
+- **At the dock:** hold the two outside buttons, red Stop and white Lift, for 3 seconds. The same hold locks and unlocks.
+- **Remotely:** use the lock on the web page or in Home Assistant.
+- **Locking** needs the lift raised and still. A refused lock blinks red for 2 seconds. **Unlocking** works at any height.
+- **Blocked while locked:** every move command, Bypass, Bench Test, `Test: inject level fail`, and calibration.
+- **Still working:** Stop, automatic height and level, and emergency descent.
+- Nothing locks or unlocks by itself. The lock survives a power cut.
+
+While locked, the two outside rings are lit and the middle two are dark. Any other press blinks the two to hold. A fault, emergency or bypass pattern still takes over the rings.
+
+Lift, Ready and Lower now act when the button is released, and only if no other button was pressed with it. A single button held for 3 seconds or longer does nothing. Stop still acts the moment it is pressed.
+
+**Rationale:** The lift should not move by mistake while a boat is stored on it. Home Assistant alone can't do this, because the dock buttons and the web page don't go through it. The lock is used a few times a year, so the lit rings show what to hold. The outside pair is hard to press by accident. Acting on release lets the first button of the pair go down without starting a move.
+
+An automatic lock was rejected because it would surprise whoever came to the dock next. Holding all four buttons, or a pattern with all rings dark, was rejected because it is hard to remember and dark rings already mean no power.
+
+**Consequence:** The lock prevents mistakes. It is not security: the web page has no login, and anyone on the network can unlock it. Tuning numbers are disabled on the web page while locked but not in the controller, so Home Assistant can still change them. The raw blower and valve switches are put back by the controller within 250 ms, as before. Keep `Controls Lock` off voice assistants.
+
+### Installing ADR-021 and ADR-022
+
+Be at the dock, with the lift still and no fault.
+
+1. Upload the firmware. Confirm the build date, then set `Heavy Boat Raise Rate Max` to 0.50.
+2. Lock with the two outside buttons. Check the rings, then press a middle button and confirm nothing moves.
+3. Unlock the same way. Repeat both from the web page and Home Assistant.
+4. Leave `Controls Lock` out of Assist, Alexa and HomeKit.
+5. Add a lock check to the cabin automation `boatlift_keypad_dispatch`. It announces the move before it presses the button, so a locked lift would be announced as moving.
+6. Watch the first raise of each boat. Note its `Last Raise Rate` and `Boat Load State`.
