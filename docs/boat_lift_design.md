@@ -396,7 +396,7 @@ Still open:
   1. Read the statistics. Note the quiet band at rest and how far pitch moves across a stroke. A hanging or cocked mount is a large step; dock waves are small and common to both sensors.
   2. Pick a sustained departure from each side's installed pitch.
   3. On that departure, clear that side's existing trusted bit (`angle_trusted` / `angle2_trusted`). ADR-017 already gangs the valves and continues height on the other IMU. Do not add a leveling path that runs on one sensor.
-  4. Leave acceleration (`0x51`) and gyro (`0x52`) unparsed unless the pitch band cannot see a rattle. The angle output is the filtered gravity vector; raw accel is only the motion that filter removes.
+  4. Leave gyro (`0x52`) and the acceleration values in `0x51` unparsed (only its temperature is read, for display) unless the pitch band cannot see a rattle. The angle output is the filtered gravity vector; raw accel is only the motion that filter removes.
 - Decide manual jog: **latched-with-Stop** (current) vs **hold-to-run / deadman**.
 - **Maintain-at-Ready policy** (float-away guard): whether sustained Ready sag should escalate to notify/FAULT.
 - Decide whether valve feedback should ever gate the FSM (stuck-valve fault) or stay display-only.

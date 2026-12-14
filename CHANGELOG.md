@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Controls lock** ([ADR-022](docs/adr.md)). Hold the two outside dock buttons for 3 seconds, or use the web page or Home Assistant, to block every move command, Bypass, the test controls and calibration. Stop, automatic height and level, and emergency descent keep working. Requires OTA.
+- **Temperature readings** for both angle sensors and the ESP32 chip. Diagnostic only; nothing in the controller uses them. Requires OTA.
 - **Lift Goal and Last Raise Rate sensors**, and a Lift height setting for each lighter load class. Requires OTA.
 - **Arm Pitch Starboard / Arm Pitch Port.** Raw Y from each IMU, diagnostic only, recorded in Home Assistant (`state_class: measurement`) so a later mount check can be sized from real parked time and full strokes. Nothing in the controller reads them. Requires OTA. Follow-up is in the design doc §13.
 - **Target bunk height and Go.** Under Advanced → Service & bench: a waterline height in inches (same zero as Bunk Height) and Go runs one existing go-to. Inches convert through the arm sine, so a degree near horizontal is not treated as the same height change as a degree at the bottom. Not on the everyday page, and not a parked mode: Guide, auto-maintain, and the Lowered vent rule are unchanged. Requires OTA.

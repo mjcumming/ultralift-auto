@@ -107,7 +107,7 @@ All live-editable and stored on the device — an OTA does *not* overwrite value
 
 ## 5 · Diagnostics
 
-Read-only. **Arm Angle Starboard/Port** (raw roll, degrees), **Arm Pitch Starboard/Port** (raw pitch, degrees — mount observation only, not used for control), **Height Port** (slave side's own %), **Level Error** (Port minus Starboard, %), **IMU OK** flags, **Lift Height (filtered)** (wave-stripped), **Lift Wave P-P** (60 s wave amplitude), **Lift Sag Rate** (%/h drift), **Visit Height Top-ups / Visit Level Events** (per-visit keeper counters, for HA graphs), **Air Loss Detail** (why the alert is on), **Last Stop Reason** (why the last move ended — first place to look when "the valve closed by itself"), **Last Move Duration**, **Uptime / WiFi Signal / Firmware Build**.
+Read-only. **Arm Angle Starboard/Port** (raw roll, degrees), **Arm Pitch Starboard/Port** (raw pitch, degrees — mount observation only, not used for control), **Sensor Temperature Starboard/Port** (inside each angle sensor's housing, so warmer than the air; unknown if the sensor doesn't send it), **CPU Temperature** (the ESP32 chip; uncalibrated, so watch the trend), **Height Port** (slave side's own %), **Level Error** (Port minus Starboard, %), **IMU OK** flags, **Lift Height (filtered)** (wave-stripped), **Lift Wave P-P** (60 s wave amplitude), **Lift Sag Rate** (%/h drift), **Visit Height Top-ups / Visit Level Events** (per-visit keeper counters, for HA graphs), **Air Loss Detail** (why the alert is on), **Last Stop Reason** (why the last move ended — first place to look when "the valve closed by itself"), **Last Move Duration**, **Uptime / WiFi Signal / Firmware Build**.
 
 ---
 

@@ -300,6 +300,23 @@ globals:
     type: bool                 # — not the auto-maintain keeper or emergency descent.
     restore_value: no          # Drives "Lift In Operation" + the HA command dropdown.
     initial_value: "false"
+  # ---- IMU housing temperatures from the 0x51 frame (display only) ----
+  - id: imu_temp
+    type: float
+    restore_value: no
+    initial_value: "NAN"
+  - id: imu_temp_at
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+  - id: imu2_temp
+    type: float
+    restore_value: no
+    initial_value: "NAN"
+  - id: imu2_temp_at
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
   # ---- raw decoded angle axes from the WT901 0x53 frame ----
   - id: angle_roll
     type: float
@@ -1925,6 +1942,29 @@ sensor:
     filters: [delta: 0.05]
     lambda: 'return id(angle2_last_update) == 0 ? NAN : id(angle2_pitch);'
 
+  # Temperature inside each IMU housing, from the acceleration frame (0x51).
+  # Display only. Unknown if the sensor isn't set to send that frame.
+  - platform: template
+    name: "Sensor Temperature ${side_master}"
+    entity_category: diagnostic
+    device_class: temperature
+    state_class: measurement
+    web_server: {sorting_group_id: group_diag, sorting_weight: 12}
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: 'return millis() - id(imu_temp_at) < 10000UL ? id(imu_temp) : NAN;'
+  - platform: template
+    name: "Sensor Temperature ${side_slave}"
+    entity_category: diagnostic
+    device_class: temperature
+    state_class: measurement
+    web_server: {sorting_group_id: group_diag, sorting_weight: 12.5}
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: 'return millis() - id(imu2_temp_at) < 10000UL ? id(imu2_temp) : NAN;'
+
   - platform: template
     name: "Lift Height"
     id: lift_height_pct
@@ -2095,6 +2135,12 @@ sensor:
     name: "WiFi Signal"
     entity_category: diagnostic
     web_server: {sorting_group_id: group_diag, sorting_weight: 51}
+    update_interval: 60s
+  # Uncalibrated on this ESP32, so read the trend. Some chips never report one.
+  - platform: internal_temperature
+    name: "CPU Temperature"
+    entity_category: diagnostic
+    web_server: {sorting_group_id: group_diag, sorting_weight: 52}
     update_interval: 60s
 
 text_sensor:
@@ -3115,6 +3161,9 @@ interval:
                     // FSM angle = arm-swing axis (default Roll; confirm at commissioning)
                     id(current_angle) = id(angle_roll);
                     id(angle_last_update) = millis();
+                  } else if (buf[1] == 0x51) {    // Acceleration frame; only its temperature is used
+                    id(imu_temp) = (int16_t)((buf[9] << 8) | buf[8]) / 100.0f;
+                    id(imu_temp_at) = millis();
                   }
                 }
               }
@@ -3147,6 +3196,9 @@ interval:
                     // slave arm-swing axis (default Roll; confirm at commissioning)
                     id(current_angle2) = id(angle2_roll);
                     id(angle2_last_update) = millis();
+                  } else if (buf2[1] == 0x51) {    // Acceleration frame; only its temperature is used
+                    id(imu2_temp) = (int16_t)((buf2[9] << 8) | buf2[8]) / 100.0f;
+                    id(imu2_temp_at) = millis();
                   }
                 }
               }
